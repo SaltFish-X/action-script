@@ -115,7 +115,10 @@ jobs:
           echo "Starting QDjob..."
           cd qdjob-daily
           set -o pipefail
-          ./QDjob 2>&1 | tee run_console.log
+          ./QDjob 2>&1 | sed -E \
+            -e 's/用户主页\[.*登录成功/用户主页登录成功/g' \
+            -e 's/用户\[.* 使用的User-Agent:.*/用户使用的User-Agent: [已隐藏]/g' \
+            | tee run_console.log
 
       - name: Check minimum runtime (>= ${{ env.MIN_RUNTIME_SEC }}s)
         if: steps.release.outputs.valid == 'true'
@@ -130,6 +133,15 @@ jobs:
             exit 1
           fi
           echo "✅ 执行时间正常（${DURATION}s ≥ ${{ env.MIN_RUNTIME_SEC }}s）"
+
+      - name: Sanitize QDjob log files
+        if: always()
+        run: |
+          if [ -d "qdjob-daily/logs" ]; then
+            find qdjob-daily/logs -type f -print0 | xargs -0 -r sed -i -E \
+              -e 's/用户主页\[.*登录成功/用户主页登录成功/g' \
+              -e 's/用户\[.* 使用的User-Agent:.*/用户使用的User-Agent: [已隐藏]/g'
+          fi
 
       - name: Remove secret config
         if: always()
