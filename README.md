@@ -33,6 +33,6 @@ $workflows = @(
 # 循环一键触发所有工作流
 foreach ($wf in $workflows) {
     Write-Host "正在手动触发工作流: $wf ..." -ForegroundColor Cyan
-    & "C:\Program Files\GitHub CLI\gh.exe" workflow run $wf --ref main
+    gh workflow run $wf
 }
 ```
