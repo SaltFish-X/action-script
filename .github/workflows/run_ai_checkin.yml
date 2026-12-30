@@ -1,35 +1,30 @@
 name: Run AI Checkin
-run-name: 🧠 AI 签到 #${{ github.run_number }} 
+run-name: 🧠 AI 签到 #${{ github.run_number }}
 
 on:
   workflow_dispatch:
   repository_dispatch:
-    types: [run_all_tasks]   # 监听名为 run_all_tasks 的广播事件
+    types: [run_all_tasks]
+
 jobs:
   signin-job:
     runs-on: ubuntu-24.04
 
     steps:
-      # 拉取你的代码
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      # 安装 Python 环境
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.9'
 
-      # 安装依赖库 requests
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install requests
 
-      # 运行脚本
       - name: Run Sign-in Script
         env:
-          # 注意：这里改成了与 Python 脚本中一致的变量名
-          GEMAI_USERNAME: ${{ secrets.GEMAI_USERNAME }}
-          GEMAI_PASSWORD: ${{ secrets.GEMAI_PASSWORD }}
+          GEMAI_CREDENTIALS: ${{ secrets.GEMAI_CREDENTIALS }}
         run: python main.py
