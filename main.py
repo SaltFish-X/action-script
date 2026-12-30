@@ -6,6 +6,19 @@ import sys
 
 session = requests.Session()
 
+
+def mask_username(name):
+    """日志脱敏用户名"""
+    if not name:
+        return "***"
+    s = str(name).strip()
+    if len(s) <= 2:
+        return "**"
+    if len(s) <= 4:
+        return s[0] + "***"
+    return f"{s[0]}***{s[-1]}"
+
+
 def get_credentials():
     """
     获取账号密码逻辑：
@@ -65,7 +78,7 @@ def login(username, password):
         "password": password
     }
 
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 正在尝试登录账户: {username}...")
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 正在尝试登录账户: {mask_username(username)}...")
 
     try:
         response = session.post(login_url, headers=headers, json=payload, timeout=20)
