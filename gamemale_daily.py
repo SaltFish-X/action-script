@@ -15,6 +15,19 @@ from email.mime.multipart import MIMEMultipart
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+
+def mask_username(name):
+    """日志/报告脱敏用户名"""
+    if not name:
+        return "***"
+    s = str(name).strip()
+    if len(s) <= 2:
+        return "**"
+    if len(s) <= 4:
+        return s[0] + "***"
+    return f"{s[0]}***{s[-1]}"
+
+
 # ========================== 配置加载 ==========================
 def load_config():
     config_json_str = os.environ.get("APP_CONFIG_JSON")
@@ -52,6 +65,7 @@ def load_config():
             print("::error::每个账号必须提供 username 或 cookie")
             sys.exit(1)
     return config
+
 
 # ========================== 通知函数 ==========================
 def send_notification(config, message):
@@ -106,6 +120,7 @@ def send_notification(config, message):
     except Exception as e:
         print(f"发送通知时出错: {e}")
         print(message)
+
 
 # ========================== 日志互动（独立函数） ==========================
 def interact_with_blogs_regex(session, target_interactions=10, max_pages_to_scan=10):
@@ -238,6 +253,7 @@ def interact_with_blogs_regex(session, target_interactions=10, max_pages_to_scan
     print("::endgroup::")
     return list(successful_user_ids), list(processed_user_ids)
 
+
 # ========================== 核心自动化类（单个账号） ==========================
 class GamemaleAutomation:
     def __init__(self, account_config, global_config):
@@ -248,19 +264,17 @@ class GamemaleAutomation:
         self.is_logged_in = False
         self.ocr = ddddocr.DdddOcr(show_ad=False)
 
-        # --- 新增：配置全局请求重试策略 ---
-        # 用于抵抗论坛服务器瞬时故障（如偶发 502 Bad Gateway）
+        # --- 配置全局请求重试策略 ---
         retry_strategy = Retry(
-            total=3,                                        # 最多重试 3 次
-            backoff_factor=1,                               # 退避因子：重试间隔约 1s, 2s, 4s
-            status_forcelist=[429, 500, 502, 503, 504],     # 遇到这些状态码时自动重试
-            allowed_methods=["GET", "POST"],                # 对 GET / POST 都进行重试
-            raise_on_status=False,                          # 重试耗尽后不抛异常，让原逻辑处理响应
+            total=3,
+            backoff_factor=1,
+            status_forcelist=[429, 500, 502, 503, 504],
+            allowed_methods=["GET", "POST"],
+            raise_on_status=False,
         )
         adapter = HTTPAdapter(max_retries=retry_strategy)
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
-        # --- 新增结束 ---
 
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -286,13 +300,11 @@ class GamemaleAutomation:
         print("::group::登录流程")
         login_successful = False
 
-        # 优先尝试 Cookie 登录
         if self.account_config.get("cookie"):
             if self._login_with_cookie():
                 print("✅ Cookie 登录成功")
                 login_successful = True
 
-        # 如果 Cookie 登录失败，尝试用户名/密码登录（可能受 Turnstile 影响）
         if not login_successful and self.account_config.get("username") and self.account_config.get("password"):
             print("⚠️ Cookie 登录失败，尝试密码登录（可能因验证码失败）...")
             if self._login_with_password():
@@ -311,7 +323,7 @@ class GamemaleAutomation:
     def _login_with_cookie(self):
         cookie_string = self.account_config.get("cookie")
         username = self.account_config.get("username")
-        print(f"配置中的 username: '{username}'")
+        print(f"配置中的 username: '{mask_username(username)}'")
 
         if not cookie_string:
             print("ℹ️ 未提供 cookie，跳过 cookie 登录")
@@ -841,6 +853,7 @@ class GamemaleAutomation:
 
         return report_message
 
+
 # ========================== 主程序 ==========================
 def main():
     try:
@@ -849,23 +862,26 @@ def main():
         all_reports = []
 
         for idx, acc in enumerate(accounts):
-            account_name = acc.get("username", f"账号{idx+1}")
+            raw_username = acc.get("username")
+            account_name = raw_username if raw_username else f"账号{idx+1}"
+            account_display = mask_username(raw_username) if raw_username else f"账号{idx+1}"
+
             print(f"\n{'='*60}")
-            print(f"🔄 开始处理账号 {idx+1}/{len(accounts)}: {account_name}")
+            print(f"🔄 开始处理账号 {idx+1}/{len(accounts)}: {account_display}")
             print('='*60)
 
             client = GamemaleAutomation(acc, config)
             if not client.login():
-                print(f"❌ 账号 {account_name} 登录失败，跳过")
-                all_reports.append(f"❌ 账号 {account_name} 登录失败")
+                print(f"❌ 账号 {account_display} 登录失败，跳过")
+                all_reports.append(f"❌ 账号 {account_display} 登录失败")
                 continue
 
             report = client.execute_all_tasks()
             if report:
-                header = f"👤 账号: {account_name}\n" + "-"*40 + "\n"
+                header = f"👤 账号: {account_display}\n" + "-"*40 + "\n"
                 all_reports.append(header + report)
             else:
-                all_reports.append(f"❌ 账号 {account_name} 执行失败或无报告")
+                all_reports.append(f"❌ 账号 {account_display} 执行失败或无报告")
 
             if idx < len(accounts) - 1:
                 print(f"⏳ 等待 10 秒后继续下一个账号...")
@@ -887,6 +903,7 @@ def main():
         except:
             pass
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
