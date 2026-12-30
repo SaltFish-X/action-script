@@ -1,0 +1,175 @@
+name: Run QDjob Daily
+run-name: 💼 QDJob 签到 #${{ github.run_number }}
+
+env:
+  QDJOB_REPO:        qdjob/QDjob
+  QDJOB_ASSET:       QDjob_linux_amd64.zip
+  MIN_RUNTIME_SEC:   30
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [run_all_tasks]
+  # 如果你需要每天定时跑，取消下面注释
+  # schedule:
+  #   - cron: '0 22 * * *'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate secret bundle
+        env:
+          QDJOB_BUNDLE: ${{ secrets.QDJOB_BUNDLE }}
+        run: |
+          if [ -z "$QDJOB_BUNDLE" ]; then
+            echo "❌ 未配置 Secrets.QDJOB_BUNDLE"
+            exit 1
+          fi
+
+      - name: Get latest release version
+        id: release
+        run: |
+          RESPONSE=$(curl -sL "https://api.github.com/repos/${{ env.QDJOB_REPO }}/releases/latest")
+          TAG=$(echo "$RESPONSE" | jq -r '.tag_name // empty')
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DOWNLOAD_URL=$(echo "$RESPONSE" | jq -r --arg name "${{ env.QDJOB_ASSET }}" '.assets[] | select(.name==$name) | .browser_download_url')
+          if [ -z "$DOWNLOAD_URL" ] || [ "$DOWNLOAD_URL" = "null" ]; then
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "valid=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "download_url=$DOWNLOAD_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Restore QDjob cache
+        if: steps.release.outputs.valid == 'true'
+        id: cache-qdjob
+        uses: actions/cache@v4
+        with:
+          path: qdjob-daily/QDjob
+          key: qdjob-${{ steps.release.outputs.tag }}
+
+      - name: Download and prepare QDjob
+        if: steps.release.outputs.valid == 'true'
+        run: |
+          mkdir -p qdjob-daily
+          if [ "${{ steps.cache-qdjob.outputs.cache-hit }}" != "true" ] || [ ! -f "qdjob-daily/QDjob" ]; then
+            echo "Downloading QDjob version ${{ steps.release.outputs.tag }}..."
+            curl -sL -o qdjob.zip "${{ steps.release.outputs.download_url }}"
+            unzip -o qdjob.zip -d qdjob-daily/
+            rm qdjob.zip
+          else
+            echo "Using cached QDjob version."
+          fi
+          chmod +x qdjob-daily/QDjob
+
+      - name: Materialize secret config
+        if: steps.release.outputs.valid == 'true'
+        env:
+          QDJOB_BUNDLE: ${{ secrets.QDJOB_BUNDLE }}
+        run: |
+          echo "$QDJOB_BUNDLE" | jq -c 'to_entries[]' | while read -r item; do
+            rel_path=$(echo "$item" | jq -r '.key')
+            case "$rel_path" in
+              /*|*..*)
+                echo "非法路径: $rel_path"
+                exit 1
+                ;;
+            esac
+            dest="qdjob-daily/$rel_path"
+            mkdir -p "$(dirname "$dest")"
+            echo "$item" | jq '.value' > "$dest"
+            chmod 600 "$dest"
+          done
+
+          # 对敏感值动态打码，避免日志里泄露
+          jq -r '
+            .. | objects | to_entries[] |
+            select(.key | test("ibex|cookie|token|phpsessid|qdinfo|sessionid|cmfu|qid|uuid|ywguid|ywkey"; "i")) |
+            .value | strings | select(length >= 6)
+          ' qdjob-daily/config.json qdjob-daily/cookies/*.json 2>/dev/null | while read -r v; do
+            [ -n "$v" ] && echo "::add-mask::$v"
+          done
+
+      - name: Record start time
+        if: steps.release.outputs.valid == 'true'
+        id: timer
+        run: echo "start_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Run QDjob
+        if: steps.release.outputs.valid == 'true'
+        run: |
+          echo "Starting QDjob..."
+          cd qdjob-daily
+          set -o pipefail
+          ./QDjob 2>&1 | tee run_console.log
+
+      - name: Check minimum runtime (>= ${{ env.MIN_RUNTIME_SEC }}s)
+        if: steps.release.outputs.valid == 'true'
+        run: |
+          END_EPOCH=$(date +%s)
+          START_EPOCH=${{ steps.timer.outputs.start_epoch }}
+          DURATION=$((END_EPOCH - START_EPOCH))
+          echo "QDjob 执行耗时: ${DURATION} 秒（阈值 ${{ env.MIN_RUNTIME_SEC }} 秒）"
+          if [ "$DURATION" -lt "${{ env.MIN_RUNTIME_SEC }}" ]; then
+            echo "❌ 执行时间过短（${DURATION}s < ${{ env.MIN_RUNTIME_SEC }}s）"
+            echo "可能原因：Cookie 已失效、账号被风控、程序启动即退出。"
+            exit 1
+          fi
+          echo "✅ 执行时间正常（${DURATION}s ≥ ${{ env.MIN_RUNTIME_SEC }}s）"
+
+      - name: Remove secret config
+        if: always()
+        run: |
+          rm -rf qdjob-daily/config.json qdjob-daily/cookies
+
+      - name: Show logs in Step Summary
+        if: always()
+        run: |
+          echo "# QDJob 运行日志 $(date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f "qdjob-daily/run_console.log" ]; then
+            echo "## 控制台输出" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 300 qdjob-daily/run_console.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -d "qdjob-daily/logs" ]; then
+            for f in qdjob-daily/logs/*; do
+              [ -f "$f" ] || continue
+              echo "## $(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              tail -n 300 "$f" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+            done
+          else
+            echo "_未找到 logs 目录_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload logs as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qdjob-logs-${{ github.run_number }}
+          path: |
+            qdjob-daily/logs/
+            qdjob-daily/run_console.log
+          if-no-files-found: warn
+          retention-days: 7

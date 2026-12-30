@@ -1,0 +1,30 @@
+name: Keep repository alive
+run-name: ⏳ 保活任务 #${{ github.run_number }}
+
+permissions:
+  contents: write  # 关键：必须要有写入代码的权限
+
+on:
+  # schedule:
+    # 每月 1 号凌晨 0:00 UTC 运行
+    # - cron: '0 0 1 * *'
+  workflow_dispatch:
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create empty commit and push
+        run: |
+          # 配置 git 用户（必须，否则无法提交）
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          
+          # 创建空提交（--allow-empty），这样不会改动任何文件
+          git commit --allow-empty -m "⏳ Weekly keep-alive empty commit" || echo "Nothing to commit"
+          
+          # 推送到默认远程分支
+          git push
