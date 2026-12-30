@@ -36,3 +36,46 @@ foreach ($wf in $workflows) {
     gh workflow run $wf
 }
 ```
+
+## 删除日志
+```powershell
+gh run list --repo SaltFish-X/action-script --created "<2026-12-25" --json id \
+| jq -r '.[].id' \
+| xargs -I {} gh run delete {} --repo SaltFish-X/action-script
+```
+```powershell
+$repo = "SaltFish-X/action-script"
+
+# 1. 分页获取所有运行记录
+$allRuns = @()
+$page = 1
+while ($true) {
+    Write-Host "获取第 $page 页..." -ForegroundColor Gray
+    $resp = gh api "/repos/$repo/actions/runs?per_page=100&page=$page" | ConvertFrom-Json
+    if (-not $resp.workflow_runs -or $resp.workflow_runs.Count -eq 0) { break }
+    $allRuns += $resp.workflow_runs
+    if ($resp.workflow_runs.Count -lt 100) { break }
+    $page++
+}
+
+Write-Host "总共获取: $($allRuns.Count) 条运行记录" -ForegroundColor Cyan
+
+# 2. 先取消仍在排队/进行中的
+$active = @($allRuns | Where-Object { $_.status -ne "completed" })
+foreach ($run in $active) {
+    Write-Host "取消: $($run.id) ($($run.status))" -ForegroundColor Yellow
+    gh api -X POST "/repos/$repo/actions/runs/$($run.id)/cancel" | Out-Null
+}
+if ($active.Count -gt 0) { Start-Sleep -Seconds 5 }
+
+# 3. 删除已完成的
+$completed = @($allRuns | Where-Object { $_.status -eq "completed" })
+Write-Host "待删除: $($completed.Count)" -ForegroundColor Cyan
+
+foreach ($run in $completed) {
+    Write-Host "删除: $($run.id)" -ForegroundColor Red
+    gh api -X DELETE "/repos/$repo/actions/runs/$($run.id)" | Out-Null
+}
+
+Write-Host "全部完成" -ForegroundColor Green
+```
