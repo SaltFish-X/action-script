@@ -10,9 +10,6 @@ on:
   workflow_dispatch:
   repository_dispatch:
     types: [run_all_tasks]
-  # 如果你需要每天定时跑，取消下面注释
-  # schedule:
-  #   - cron: '0 22 * * *'
 
 permissions:
   contents: read
@@ -32,27 +29,48 @@ jobs:
           QDJOB_BUNDLE: ${{ secrets.QDJOB_BUNDLE }}
         run: |
           if [ -z "$QDJOB_BUNDLE" ]; then
-            echo "❌ 未配置 Secrets.QDJOB_BUNDLE"
+            echo "::error::未配置 Secrets.QDJOB_BUNDLE"
             exit 1
           fi
 
       - name: Get latest release version
         id: release
         run: |
-          RESPONSE=$(curl -sL "https://api.github.com/repos/${{ env.QDJOB_REPO }}/releases/latest")
-          TAG=$(echo "$RESPONSE" | jq -r '.tag_name // empty')
-          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          REPO="${{ env.QDJOB_REPO }}"
+          ASSET="${{ env.QDJOB_ASSET }}"
+
+          FINAL_URL=$(curl -sIL -o /dev/null -w '%{url_effective}' \
+            "https://github.com/${REPO}/releases/latest")
+
+          echo "最终跳转地址: ${FINAL_URL}"
+
+          if [[ "${FINAL_URL}" != *"/releases/tag/"* ]]; then
+            echo "::error::无法获取最新 release，请检查仓库或网络。"
+            exit 1
           fi
-          DOWNLOAD_URL=$(echo "$RESPONSE" | jq -r --arg name "${{ env.QDJOB_ASSET }}" '.assets[] | select(.name==$name) | .browser_download_url')
-          if [ -z "$DOWNLOAD_URL" ] || [ "$DOWNLOAD_URL" = "null" ]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            exit 0
+
+          TAG="${FINAL_URL##*/}"
+          TAG="${TAG%%\?*}"
+          if [ -z "${TAG}" ]; then
+            echo "::error::无法解析 release tag。"
+            exit 1
           fi
+
+          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
+          HTTP_CODE=$(curl -sL -r 0-0 -o /dev/null -w '%{http_code}' "${DOWNLOAD_URL}")
+
+          echo "解析到 tag: ${TAG}"
+          echo "下载地址: ${DOWNLOAD_URL}"
+          echo "下载地址状态码: ${HTTP_CODE}"
+
+          if [ "${HTTP_CODE}" != "200" ] && [ "${HTTP_CODE}" != "206" ]; then
+            echo "::error::release 资产不存在或不可下载: ${ASSET}"
+            exit 1
+          fi
+
           echo "valid=true" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "download_url=$DOWNLOAD_URL" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "download_url=${DOWNLOAD_URL}" >> "$GITHUB_OUTPUT"
 
       - name: Restore QDjob cache
         if: steps.release.outputs.valid == 'true'
@@ -85,7 +103,7 @@ jobs:
             rel_path=$(echo "$item" | jq -r '.key')
             case "$rel_path" in
               /*|*..*)
-                echo "非法路径: $rel_path"
+                echo "::error::非法路径: $rel_path"
                 exit 1
                 ;;
             esac
@@ -95,7 +113,6 @@ jobs:
             chmod 600 "$dest"
           done
 
-          # 对敏感值动态打码，避免日志里泄露
           jq -r '
             .. | objects | to_entries[] |
             select(.key | test("ibex|cookie|token|phpsessid|qdinfo|sessionid|cmfu|qid|uuid|ywguid|ywkey"; "i")) |
@@ -128,7 +145,7 @@ jobs:
           DURATION=$((END_EPOCH - START_EPOCH))
           echo "QDjob 执行耗时: ${DURATION} 秒（阈值 ${{ env.MIN_RUNTIME_SEC }} 秒）"
           if [ "$DURATION" -lt "${{ env.MIN_RUNTIME_SEC }}" ]; then
-            echo "❌ 执行时间过短（${DURATION}s < ${{ env.MIN_RUNTIME_SEC }}s）"
+            echo "::error::执行时间过短（${DURATION}s < ${{ env.MIN_RUNTIME_SEC }}s）"
             echo "可能原因：Cookie 已失效、账号被风控、程序启动即退出。"
             exit 1
           fi
@@ -183,5 +200,5 @@ jobs:
           path: |
             qdjob-daily/logs/
             qdjob-daily/run_console.log
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 7
